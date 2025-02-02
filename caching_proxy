@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+
+import sys
+from requests import get, RequestException
+from redis import Redis, ConnectionError
+from argparse import ArgumentParser
+from enum import Enum
+
+HOST = "localhost"
+PORT = 6379
+
+class State(Enum):
+    HIT = "HIT"
+    MISS = "MISS"
+    EXPIRED = "EXPIRED"
+    STALE = "STALE"
+
+
+class Client:
+    def __init__(self, origin, port):
+        self.origin = origin
+        self.port = port or PORT
+        self.redis = Redis(host=HOST, port=PORT, decode_responses=True)
+
+    def message(self, status: State):
+        return f"X-Cache: {status.value}"
+
+    def get(self, key):
+        return self.redis.get(key)
+
+    def set(self, key, value):
+        return self.redis.set(key, value)
+
+
+def parse_arguments():
+    parser = ArgumentParser(description="Caching proxy server using redis")
+    parser.add_argument(
+        "--clear-cache",
+        required=False,
+        action="store_true",
+        help="Clear the cache of the caching proxy server",
+    )
+    parser.add_argument(
+        "--port",
+        required=False if "--clear-cache" in sys.argv else True,
+        help="Port on which the caching proxy server will run"
+    )
+    parser.add_argument(
+        "--origin",
+        required=False if "--clear-cache" in sys.argv else True,
+        help="Origin server URL to which the request will be forwarded",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_arguments()
+    origin = args.origin
+    port = args.port
+
+    client = Client(origin, port)
+
+    if args.clear_cache:
+        client.redis.flushall()
+        print("Cache cleared")
+    else:
+        try:
+            data = get(origin).json()
+        except (ConnectionError, RequestException):
+            print("Error: Unable to connect to the origin server")
+            sys.exit(1)
+
+        if client.get("data") == str(data):
+            print(client.message(State.STALE))
+        else:
+            client.set("data", str(data))
+
+            if client.get("data"):
+                print(client.message(State.HIT))
+                response = client.get("data")
+                return response
+            else:
+                print(client.message(State.MISS))
+
+
+if __name__ == "__main__":
+    main()
